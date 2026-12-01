@@ -51,7 +51,7 @@ export const MODELS = {
   voiceprint: {
     title: '3D-Speaker ERes2Net',
     path: 'speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
-    sha256: '1a331345f04805badbb495c775a6ddffcdd1a732567d5ec8b3d5749e3c7a5e4b',
+    sha256: 'f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498',
     megabytes: 38,
   },
 } as const satisfies Record<string, ModelSpec>
