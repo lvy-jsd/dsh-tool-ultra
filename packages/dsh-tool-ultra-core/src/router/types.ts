@@ -30,6 +30,7 @@ export interface ToolRef {
   category: string
   tokens: number
   highRisk: boolean
+  examples?: unknown[]
 }
 
 /** A ref into the skill index, aligned to the index doc id. */
@@ -57,6 +58,7 @@ export interface CatalogToolEntry {
   description: string
   tokens: number
   highRisk?: boolean
+  examples?: unknown[]
 }
 
 /** The toolCatalog service surface this plugin uses. */

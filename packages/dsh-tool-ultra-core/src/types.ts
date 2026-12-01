@@ -20,6 +20,12 @@ export interface ToolMeta {
   category?: string
   risk?: string
   summary?: string
+  /**
+   * Usage examples in the shape of Anthropic's input_examples: sample input
+   * objects that show how to call the tool (formats, parameter combinations,
+   * conventions a bare JSON schema cannot express).
+   */
+  examples?: unknown[]
 }
 
 /** Risk levels a plugin can declare on its own tools. */
@@ -58,6 +64,8 @@ export interface ToolEntry {
   tokens: number
   highRisk: boolean
   annotation: ToolMeta
+  /** Usage examples, from the schema's input_examples or an annotation. */
+  examples?: unknown[]
   /**
    * True when another registration uses the same name and was dropped in
    * favor of this one (two plugins, or a pack tool and a host/other-plugin

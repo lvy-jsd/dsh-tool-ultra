@@ -85,7 +85,8 @@ function firstLine(text: string | undefined, max = 80): string {
 }
 
 function toolText(t: ToolRef): string {
-  return `${t.name} ${t.summary} ${t.description} ${t.group} ${t.category}`
+  const examples = t.examples?.length ? ` ${JSON.stringify(t.examples)}` : ''
+  return `${t.name} ${t.summary} ${t.description} ${t.group} ${t.category}${examples}`
 }
 
 function skillText(s: SkillRef): string {
@@ -190,6 +191,7 @@ export function registerRouter(ctx: HostContext, config: RouterConfig = {}, cata
         category: t.category,
         tokens: t.tokens,
         highRisk: t.highRisk === true,
+        ...(t.examples?.length ? { examples: t.examples } : {}),
       }))
     } else {
       tools = ctx.tools.schemas().map((s) => ({
@@ -201,6 +203,7 @@ export function registerRouter(ctx: HostContext, config: RouterConfig = {}, cata
         category: '',
         tokens: estimateTokens(s),
         highRisk: false,
+        ...(Array.isArray((s as Record<string, unknown>).input_examples) ? { examples: (s as Record<string, unknown>).input_examples as unknown[] } : {}),
       }))
     }
     toolRefs = tools
@@ -293,6 +296,26 @@ export function registerRouter(ctx: HostContext, config: RouterConfig = {}, cata
     return bm25.search(query, limit)
   }
 
+  /**
+   * Regex variant of tool search (the other half of the regex/BM25 split):
+   * the pattern is tested against everything a tool is indexed by. Exact name
+   * hits rank first; the rest keep catalog order. An invalid pattern throws,
+   * so the caller can say why instead of silently matching nothing.
+   */
+  function searchToolsRegex(pattern: string, limit: number): Hit<ToolRef>[] {
+    const re = new RegExp(pattern, 'i')
+    const out: Hit<ToolRef>[] = []
+    for (const ref of toolRefs) {
+      // Each field is tested on its own, so anchors mean what the model
+      // expects: ^mcp__github__ matches a name prefix, not the start of a
+      // concatenated blob. Exact name hits rank first.
+      const fields = [ref.name, ref.summary, ref.description, ref.group, ref.category, ...(ref.examples?.length ? [JSON.stringify(ref.examples)] : [])]
+      if (!fields.some((field) => re.test(field))) continue
+      out.push({ ref, score: re.test(ref.name) ? 2 : 1 })
+    }
+    return out.sort((a, b) => b.score - a.score).slice(0, limit)
+  }
+
   /** Search the skill index: sidecar first, JS BM25 fallback. */
   async function searchSkills(query: string, limit: number): Promise<Hit<SkillRef>[]> {
     const hits = await sidecar.search('skills', query, limit)
@@ -361,14 +384,22 @@ export function registerRouter(ctx: HostContext, config: RouterConfig = {}, cata
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'What you want to do, in plain words.' },
+        query: { type: 'string', description: 'What you want to do, in plain words. With regex=true, a regular expression matched against tool names and descriptions (e.g. "^mcp__github__", "adb_(shell|install)").' },
         limit: { type: 'number', description: `How many matches to return (default ${topK}).` },
+        regex: { type: 'boolean', description: 'Treat query as a regular expression instead of a natural-language search (default false).' },
       },
       required: ['query'],
       additionalProperties: false,
     },
     isConcurrencySafe: () => true,
     async execute(args) {
+      if (args.regex === true) {
+        try {
+          return formatFind(searchToolsRegex(String(args.query), boundedLimit(args.limit)), String(args.query), cat)
+        } catch (error) {
+          return `Invalid regex "${args.query}": ${(error as Error).message}`
+        }
+      }
       return formatFind(await searchTools(String(args.query), boundedLimit(args.limit)), String(args.query), cat)
     },
   }))
