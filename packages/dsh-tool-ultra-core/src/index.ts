@@ -9,7 +9,7 @@
 // are provided by other plugins through the `toolCatalog` service.
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { buildCatalog, closestNames, resolveTarget, toolsUnder, estimateTokens, UNCATEGORIZED } from './catalog.js'
+import { buildCatalog, closestNames, resolveTarget, toolsUnder, estimateTokens, pickToolUltra, UNCATEGORIZED } from './catalog.js'
 import { createMetadataStore, defaultMetadataFile } from './metadata.js'
 import { createExemptStore, defaultExemptFile } from './exempt.js'
 import { defaultManifestFile, syncManifest } from './manifest.js'
@@ -18,10 +18,10 @@ import { createVisibilityController } from './visibility.js'
 import { createRegistries, readManifestAnnotations, listPluginPackages } from './service.js'
 import { registerRouter } from './router/index.js'
 import { Bm25 } from './router/bm25.js'
-import type { Agent, AuditEntry, LoadRefusal, Annotation, Catalog, CatalogNode, CoreConfig, Disposer, FoundTool, HostContext, Logger, RiskGate, SearchFallback, SerializedState, ToolCatalogService, ToolEntry, ToolMeta, ToolPack, ToolPackItem, ToolSchema, GroupNote, Group, PendingCall } from './types.js'
+import type { Agent, AuditEntry, LoadRefusal, Annotation, Catalog, CatalogNode, CoreConfig, Disposer, FoundTool, HostContext, Logger, RiskGate, SearchFallback, SerializedState, ToolCatalogService, ToolEntry, ToolMeta, ToolPack, ToolPackItem, ToolSchema, ToolUltraMeta, GroupNote, Group, PendingCall } from './types.js'
 
 export type * from './types.js'
-export { buildCatalog, closestNames, resolveTarget, toolsUnder, estimateTokens, summary, shortName, structuralGroup, DEFAULT_CATEGORIES, UNCATEGORIZED, MISC_GROUP, OVERRIDE_PRIORITY } from './catalog.js'
+export { buildCatalog, closestNames, resolveTarget, toolsUnder, estimateTokens, pickToolUltra, RISK_LEVELS, summary, shortName, structuralGroup, DEFAULT_CATEGORIES, UNCATEGORIZED, MISC_GROUP, OVERRIDE_PRIORITY } from './catalog.js'
 export type { BuildOptions } from './catalog.js'
 export type { RegisteredClassifier, RegisteredFilter } from './service.js'
 export type { VisibilityController, VisibilityOptions } from './visibility.js'
@@ -52,6 +52,13 @@ export const DEFAULT_PINNED = [
   // team chat: a Bot's group prompt tells it to answer through these, so they
   // must never sit behind tools_load
   'group_relay', 'post_to_group', 'read_group_chat', 'read_own_chat', 'message_bot', 'list_bots',
+  // ds-bot: a Bot's prompt tells it to call these directly (show a view, read
+  // the browser, create and update its own Bot), so they must never sit behind
+  // tools_load; ask_user is already pinned above with the DSH core
+  'show_view', 'read_browser', 'create_bot', 'update_bot',
+  // dsh-auto-memory: same reason as recall — small and frequent; the write
+  // operations (memory_write, memory_delete, ...) stay lazy
+  'memory_search', 'memory_read',
 ]
 
 const TEXT_OUTPUT = {
@@ -201,11 +208,65 @@ export function apply(ctx: HostContext, config: CoreConfig = {}) {
     }
   }
 
+  // A tool's own toolUltra declaration (see pickToolUltra). A bad value is
+  // warned about once per tool, not on every rebuild: the catalog is rebuilt
+  // often, and the log is for the operator.
+  const warnedToolUltra = new Set<string>()
+  // Duplicate tool names (two plugins, or a pack tool and a host/other-plugin
+  // tool, registered the same name) are warned about once per name, not on
+  // every rebuild, for the same reason.
+  const warnedShadowed = new Set<string>()
+  // The validation result, cached per schema object: the catalog is rebuilt
+  // often and the schema objects are stable, so re-parsing them on every
+  // rebuild is wasted work.
+  const declaredMetaCache = new WeakMap<ToolSchema, ToolUltraMeta>()
+  function declaredMeta(schema: ToolSchema): ToolUltraMeta {
+    const cached = declaredMetaCache.get(schema)
+    if (cached) return cached
+    const once = warnedToolUltra.has(schema.name) ? undefined : {
+      warn: (message: string) => { warnedToolUltra.add(schema.name); logger.warn?.(message) },
+    }
+    const meta = schema.toolUltra === undefined ? {} : pickToolUltra(schema.toolUltra, schema.name, once)
+    declaredMetaCache.set(schema, meta)
+    return meta
+  }
+
+  /**
+   * True when the tool is high risk from any source: the settings `highRisk`
+   * list, a package declaration, a runtime annotate() call, the tool's own
+   * toolUltra declaration, or a panel edit. A self-declaration can only raise
+   * the risk, so it is merged first and every explicit annotation wins over it.
+   */
+  function isHighRisk(name: string): boolean {
+    if (settings.effective().highRisk.includes(name)) return true
+    manifestAnnotations ??= readManifestAnnotations(ctx, logger)
+    const merged: ToolMeta = {}
+    const schema = ctx.tools.schemas().find((s) => s.name === name)
+    if (schema) Object.assign(merged, declaredMeta(schema))
+    for (const annotation of [...manifestAnnotations, ...registries.annotations, ...metadata.annotations()]) {
+      const hit = typeof annotation.match === 'string' ? annotation.match === name : annotation.match.test(name)
+      if (hit) Object.assign(merged, annotation.meta)
+    }
+    return merged.risk === 'high'
+  }
+
   const pinnedSet = () => {
     const current = settings.effective()
     const set = new Set([...DEFAULT_PINNED, ...current.pinned])
     for (const n of current.unpin) set.delete(n)
     for (const n of ENTRY_TOOLS) set.add(n)
+    // A tool's own toolUltra.pinned declaration applies only when the user has
+    // not set the tool explicitly: settings win over declarations. A high-risk
+    // tool never pins itself, whatever its declaration says: pinning would keep
+    // it always-on and bypass the risk gate's approval.
+    for (const schema of ctx.tools.schemas()) {
+      const declared = declaredMeta(schema)
+      if (declared.pinned === undefined) continue
+      if (current.pinned.includes(schema.name) || current.unpin.includes(schema.name)) continue
+      if (isHighRisk(schema.name)) continue
+      if (declared.pinned) set.add(schema.name)
+      else set.delete(schema.name)
+    }
     return set
   }
 
@@ -259,12 +320,16 @@ export function apply(ctx: HostContext, config: CoreConfig = {}) {
   }
 
   /**
-   * The declared metadata only: package.json first, runtime annotate() after,
-   * with panel edits left out so the UI can tell the two apart.
+   * The declared metadata only: the tool's own toolUltra declaration first,
+   * then package.json, then runtime annotate(), with panel edits left out so
+   * the UI can tell the two apart. A self-declaration can only raise the risk,
+   * so every explicit annotation wins over it.
    */
   function annotationForLayers(name: string): ToolMeta {
     manifestAnnotations ??= readManifestAnnotations(ctx, logger)
     const merged: ToolMeta = {}
+    const schema = ctx.tools.schemas().find((s) => s.name === name)
+    if (schema) Object.assign(merged, declaredMeta(schema))
     for (const annotation of [...manifestAnnotations, ...registries.annotations]) {
       const hit = typeof annotation.match === 'string' ? annotation.match === name : annotation.match.test(name)
       if (hit) Object.assign(merged, annotation.meta)
@@ -342,24 +407,59 @@ export function apply(ctx: HostContext, config: CoreConfig = {}) {
   /** Catalog for one agent, or for the union of all live agents when omitted. */
   const getCatalog = (agent?: Agent): Catalog => {
     const pinned = pinnedSet()
-    const byName = new Map<string, ToolSchema>(ctx.tools.schemas().map((s) => [s.name, s]))
+    // Duplicate names: the first registration wins. The host's merged view is
+    // added before the inherited (ancestor-layer) tools, so the host and the
+    // earlier registration take priority over a later one. A name with the
+    // same content twice is not a collision — the host's view is deduped by
+    // name, and several agents can inherit the same preset layer — so only a
+    // different registration under the same name is. The kept entry is marked
+    // `shadowed` so tools_ls and the panel can show the collision.
+    const byName = new Map<string, ToolSchema>()
+    const shadowed = new Set<string>()
+    const sameContent = (a: ToolSchema, b: ToolSchema) =>
+      a === b || (JSON.stringify(a.description) === JSON.stringify(b.description) && JSON.stringify(a.parameters) === JSON.stringify(b.parameters))
+    const addSchema = (s: ToolSchema) => {
+      const kept = byName.get(s.name)
+      if (kept && !sameContent(kept, s)) shadowed.add(s.name)
+      if (!kept) byName.set(s.name, s)
+    }
+    for (const s of ctx.tools.schemas()) addSchema(s)
     for (const a of agent ? [agent] : visibility.agents()) {
-      for (const s of inheritedSchemas(a)) if (!byName.has(s.name)) byName.set(s.name, s)
+      for (const s of inheritedSchemas(a)) addSchema(s)
+    }
+    for (const name of shadowed) {
+      if (!warnedShadowed.has(name)) {
+        warnedShadowed.add(name)
+        logger.warn?.(`tool-manager: duplicate tool name "${name}": keeping the first registration, shadowing the later one(s)`)
+      }
     }
     const schemas = [...byName.values()].filter((s) => !pinned.has(s.name) && !HOST_RESERVED.includes(s.name))
-    const key = schemas.map((s) => s.name).sort().join('\n')
+    // The shadowed names join the key, so a collision appearing or going away
+    // rebuilds the catalog instead of reusing a stale mark.
+    const key = schemas.map((s) => s.name).concat([...shadowed].map((n) => `shadow:${n}`)).sort().join('\n')
     const cached = catalogs.get(key)
     if (cached) return cached
     ctx.emit('tool-catalog/before-rebuild', {})
     manifestAnnotations ??= readManifestAnnotations(ctx, logger)
+    // A tool's own toolUltra declaration: before the package and runtime
+    // annotations, so every explicit annotation beats it (a self-declaration
+    // can only raise the risk), and before the panel edits, so the user's
+    // edits beat it.
+    const declared = schemas.map((s) => ({ source: 'toolUltra', match: s.name, meta: declaredMeta(s) }))
+      .filter((a) => Object.keys(a.meta).length > 0)
     const catalog = buildCatalog(schemas, {
       classifiers: [...registries.classifiers],
-      // Package declarations first, runtime annotate() after, so runtime wins —
-      // and panel edits last of all, so they win over both.
-      annotations: [...manifestAnnotations, ...registries.annotations, ...metadata.annotations()],
+      // The tool's own toolUltra declaration first, then package declarations,
+      // then runtime annotate(), so runtime wins over the package — and panel
+      // edits last of all, so they win over everything.
+      annotations: [...declared, ...manifestAnnotations, ...registries.annotations, ...metadata.annotations()],
       categories: Object.fromEntries(registries.categories),
       highRisk: settings.effective().highRisk,
     })
+    for (const name of shadowed) {
+      const entry = catalog.tools.get(name)
+      if (entry) entry.shadowed = true
+    }
     catalogs.set(key, catalog)
     searchIndex.set(catalog, buildSearchIndex(catalog))
     // A client that receives its tool list once per session cannot discover the
@@ -771,7 +871,7 @@ export function apply(ctx: HostContext, config: CoreConfig = {}) {
   function toolLine(tool: ToolEntry, visible: Set<string> | null, denied: Set<string>, withPath = false): string {
     const marks = `${visible?.has(tool.name) ? '*' : ' '}${tool.highRisk ? '!' : ' '}`
     const label = withPath ? `/${tool.category}/${tool.group}/${tool.short}` : tool.short
-    return `  ${marks} ${pad(label, withPath ? 48 : 34)}${pad(fmtTokens(tool.tokens), 11)}${denied.has(tool.name) ? '[denied] ' : ''}${tool.summary}`
+    return `  ${marks} ${pad(label, withPath ? 48 : 34)}${pad(fmtTokens(tool.tokens), 11)}${denied.has(tool.name) ? '[denied] ' : ''}${tool.shadowed ? '[shadowed] ' : ''}${tool.summary}`
   }
 
   function listing(cat: Catalog, node: CatalogNode, visible: Set<string> | null, denied: Set<string> = new Set(), offset = 0, limit = LIST_PAGE): string {
@@ -823,7 +923,7 @@ export function apply(ctx: HostContext, config: CoreConfig = {}) {
 
   /** One tool as the directory reports it. */
   function toFoundTool(tool: ToolEntry): FoundTool {
-    return {
+    const out: FoundTool = {
       name: tool.name,
       short: tool.short,
       path: `/${tool.category}/${tool.group}/${tool.short}`,
@@ -833,6 +933,9 @@ export function apply(ctx: HostContext, config: CoreConfig = {}) {
       tokens: tool.tokens,
       highRisk: tool.highRisk === true,
     }
+    // Only present on a collision, so a duplicate-free directory is unchanged.
+    if (tool.shadowed) out.shadowed = true
+    return out
   }
 
   /** The strict keyword match: every word of the query appears in the text. */
