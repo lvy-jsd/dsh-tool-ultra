@@ -11,6 +11,7 @@ import {
   clock, createSpeechEngine, decodeArgs, ensureModel, extrasOf, MODELS, modelFor, numberSpeakers, resolveInputFile, resolveSettings,
   tidyPieces, timestampedText, toSrt, transcribeTool, untar,
 } from '../../packages/dsh-tool-ultra-pack-media/lib/index.js'
+import { download } from '../../packages/dsh-tool-ultra-pack-media/lib/download.js'
 
 const tempDir = () => mkdtempSync(join(tmpdir(), 'pack-media-speech-'))
 const SEGMENTS = [{ start: 0, end: 2.5, text: '你好，欢迎收听。' }, { start: 2.5, end: 65.25, text: 'Today we talk about cats.' }]
@@ -156,6 +157,47 @@ test('audio_transcribe: silence, bad languages and outside files are handled pla
   const outside = join(tempDir(), 'elsewhere.wav')
   writeFileSync(outside, 'x')
   await assert.rejects(tool.execute({ file: outside }), /not inside the output folder/)
+})
+
+test('download: transient HTTP and network failures are retried, permanent failures are not', async () => {
+  const realFetch = globalThis.fetch
+  try {
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      if (calls === 1) return new Response('try later', { status: 503 })
+      return new Response('ok', { headers: { 'content-length': '2' } })
+    }
+    assert.equal((await download('https://example.test/file', 10)).toString(), 'ok')
+    assert.equal(calls, 2)
+
+    calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      if (calls === 1) throw new Error('socket reset')
+      return new Response('ok', { headers: { 'content-length': '2' } })
+    }
+    assert.equal((await download('https://example.test/file', 10)).toString(), 'ok')
+    assert.equal(calls, 2)
+
+    calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      return new Response('missing', { status: 404 })
+    }
+    await assert.rejects(download('https://example.test/missing', 10), /HTTP 404/)
+    assert.equal(calls, 1)
+
+    calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      return new Response('too large', { headers: { 'content-length': '11' } })
+    }
+    await assert.rejects(download('https://example.test/large', 10), /over the 10-byte limit/)
+    assert.equal(calls, 1)
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
 
 const SAMPLE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/0-four-speakers-zh.wav'
