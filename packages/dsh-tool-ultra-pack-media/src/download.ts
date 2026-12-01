@@ -5,12 +5,35 @@ import { dirname } from 'node:path'
 
 export type Download = (url: string, maxBytes: number) => Promise<Buffer>
 
+const retryableStatus = (status: number) => status === 408 || status === 429 || status >= 500
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
 export const download: Download = async (url, maxBytes) => {
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`HTTP ${response.status}`)
-  const length = Number(response.headers.get('content-length') ?? 0)
-  if (length > maxBytes) throw new Error(`the file is ${length} bytes, over the ${maxBytes}-byte limit`)
-  return Buffer.from(await response.arrayBuffer())
+  let error: unknown
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let response: Response
+    try {
+      response = await fetch(url)
+    } catch (cause) {
+      error = cause
+      if (attempt < 2) await wait(250 * (attempt + 1))
+      continue
+    }
+    if (!response.ok) {
+      error = new Error(`HTTP ${response.status}`)
+      if (!retryableStatus(response.status)) throw error
+    } else {
+      const length = Number(response.headers.get('content-length') ?? 0)
+      if (length > maxBytes) throw new Error(`the file is ${length} bytes, over the ${maxBytes}-byte limit`)
+      try {
+        return Buffer.from(await response.arrayBuffer())
+      } catch (cause) {
+        error = cause
+      }
+    }
+    if (attempt < 2) await wait(250 * (attempt + 1))
+  }
+  throw error
 }
 
 export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')

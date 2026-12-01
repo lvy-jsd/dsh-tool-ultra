@@ -11,6 +11,7 @@ import {
   clock, createSpeechEngine, decodeArgs, ensureModel, extrasOf, MODELS, modelFor, numberSpeakers, resolveInputFile, resolveSettings,
   tidyPieces, timestampedText, toSrt, transcribeTool, untar,
 } from '../../packages/dsh-tool-ultra-pack-media/lib/index.js'
+import { download } from '../../packages/dsh-tool-ultra-pack-media/lib/download.js'
 
 const tempDir = () => mkdtempSync(join(tmpdir(), 'pack-media-speech-'))
 const SEGMENTS = [{ start: 0, end: 2.5, text: '你好，欢迎收听。' }, { start: 2.5, end: 65.25, text: 'Today we talk about cats.' }]
@@ -158,11 +159,69 @@ test('audio_transcribe: silence, bad languages and outside files are handled pla
   await assert.rejects(tool.execute({ file: outside }), /not inside the output folder/)
 })
 
+test('download: transient HTTP and network failures are retried, permanent failures are not', async () => {
+  const realFetch = globalThis.fetch
+  try {
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      if (calls === 1) return new Response('try later', { status: 503 })
+      return new Response('ok', { headers: { 'content-length': '2' } })
+    }
+    assert.equal((await download('https://example.test/file', 10)).toString(), 'ok')
+    assert.equal(calls, 2)
+
+    calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      if (calls === 1) throw new Error('socket reset')
+      return new Response('ok', { headers: { 'content-length': '2' } })
+    }
+    assert.equal((await download('https://example.test/file', 10)).toString(), 'ok')
+    assert.equal(calls, 2)
+
+    calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      return new Response('missing', { status: 404 })
+    }
+    await assert.rejects(download('https://example.test/missing', 10), /HTTP 404/)
+    assert.equal(calls, 1)
+
+    calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      return new Response('too large', { headers: { 'content-length': '11' } })
+    }
+    await assert.rejects(download('https://example.test/large', 10), /over the 10-byte limit/)
+    assert.equal(calls, 1)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 const SAMPLE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/0-four-speakers-zh.wav'
+const SAMPLE_SHA256 = 'bedf036caed208386c67b4ef4b11f83d74dd0d420b102163a1c33cd09cde7010'
+
+async function sampleBytes() {
+  let error
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(SAMPLE)
+      const bytes = Buffer.from(await response.arrayBuffer())
+      const digest = createHash('sha256').update(bytes).digest('hex')
+      if (response.ok && digest === SAMPLE_SHA256) return bytes
+      error = new Error(`Could not download the speech test sample (HTTP ${response.status}, SHA-256 ${digest})`)
+    } catch (cause) {
+      error = cause
+    }
+  }
+  throw error
+}
 
 test('audio_transcribe: real local models tell four Chinese speakers apart', { skip: process.env.MEDIA_SPEECH_E2E !== '1' && 'set MEDIA_SPEECH_E2E=1 (needs ffmpeg and network for the models)', timeout: 900_000 }, async () => {
   const out = tempDir()
-  writeFileSync(join(out, 'meeting.wav'), Buffer.from(await (await fetch(SAMPLE)).arrayBuffer()))
+  writeFileSync(join(out, 'meeting.wav'), await sampleBytes())
   const settings = resolveSettings({ outputDir: out, modelCacheDir: join(tempDir(), 'models') })
   const tool = transcribeTool(settings, { transcriber: createSpeechEngine(settings.speech) })
   const result = await tool.execute({ file: 'meeting.wav' })
