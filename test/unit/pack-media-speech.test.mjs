@@ -204,19 +204,10 @@ const SAMPLE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-
 const SAMPLE_SHA256 = 'bedf036caed208386c67b4ef4b11f83d74dd0d420b102163a1c33cd09cde7010'
 
 async function sampleBytes() {
-  let error
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const response = await fetch(SAMPLE)
-      const bytes = Buffer.from(await response.arrayBuffer())
-      const digest = createHash('sha256').update(bytes).digest('hex')
-      if (response.ok && digest === SAMPLE_SHA256) return bytes
-      error = new Error(`Could not download the speech test sample (HTTP ${response.status}, SHA-256 ${digest})`)
-    } catch (cause) {
-      error = cause
-    }
-  }
-  throw error
+  const bytes = await download(SAMPLE, 3_000_000)
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  if (digest !== SAMPLE_SHA256) throw new Error(`Could not download the speech test sample (SHA-256 ${digest})`)
+  return bytes
 }
 
 test('audio_transcribe: real local models tell four Chinese speakers apart', { skip: process.env.MEDIA_SPEECH_E2E !== '1' && 'set MEDIA_SPEECH_E2E=1 (needs ffmpeg and network for the models)', timeout: 900_000 }, async () => {
