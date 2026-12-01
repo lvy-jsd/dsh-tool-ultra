@@ -159,10 +159,27 @@ test('audio_transcribe: silence, bad languages and outside files are handled pla
 })
 
 const SAMPLE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/0-four-speakers-zh.wav'
+const SAMPLE_SHA256 = 'bedf036caed208386c67b4ef4b11f83d74dd0d420b102163a1c33cd09cde7010'
+
+async function sampleBytes() {
+  let error
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(SAMPLE)
+      const bytes = Buffer.from(await response.arrayBuffer())
+      const digest = createHash('sha256').update(bytes).digest('hex')
+      if (response.ok && digest === SAMPLE_SHA256) return bytes
+      error = new Error(`Could not download the speech test sample (HTTP ${response.status}, SHA-256 ${digest})`)
+    } catch (cause) {
+      error = cause
+    }
+  }
+  throw error
+}
 
 test('audio_transcribe: real local models tell four Chinese speakers apart', { skip: process.env.MEDIA_SPEECH_E2E !== '1' && 'set MEDIA_SPEECH_E2E=1 (needs ffmpeg and network for the models)', timeout: 900_000 }, async () => {
   const out = tempDir()
-  writeFileSync(join(out, 'meeting.wav'), Buffer.from(await (await fetch(SAMPLE)).arrayBuffer()))
+  writeFileSync(join(out, 'meeting.wav'), await sampleBytes())
   const settings = resolveSettings({ outputDir: out, modelCacheDir: join(tempDir(), 'models') })
   const tool = transcribeTool(settings, { transcriber: createSpeechEngine(settings.speech) })
   const result = await tool.execute({ file: 'meeting.wav' })
