@@ -25,6 +25,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DEFAULT_CATEGORIES } from './catalog.js'
+import { pickExamples } from './metadata.js'
 import type { Annotation, Classifier, Disposer, HostContext, Loader, Logger, PluginPackage, RegisteredResolver, TargetResolver, ToolMeta, VisibilityFilter } from './types.js'
 
 /** A classifier after registration (defaults filled in). */
@@ -136,6 +137,8 @@ function pick(meta: unknown = {}): ToolMeta {
     const value = (meta as Record<string, unknown>)[key]
     if (typeof value === 'string' && value) out[key] = value
   }
+  const examples = pickExamples((meta as Record<string, unknown>).examples)
+  if (examples) out.examples = examples
   return out
 }
 

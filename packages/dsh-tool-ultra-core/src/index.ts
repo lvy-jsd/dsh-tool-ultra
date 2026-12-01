@@ -904,6 +904,12 @@ export function apply(ctx: HostContext, config: CoreConfig = {}) {
     } else if (node.kind === 'tool') {
       const t = node.tool
       lines.push(`/${t.category}/${t.group}/${t.short}`, `  name: ${t.name}`, `  ${t.summary}`, `  schema ${fmtTokens(t.tokens)}${t.highRisk ? ' · high risk: load it on its own' : ''}${visible?.has(t.name) ? ' · loaded' : ''}${denied.has(t.name) ? ' · denied by another plugin (e.g. an MCP connector rule): not callable' : ''}`)
+      // Usage examples (input_examples shape): the schema says what is valid,
+      // the examples say how the tool is actually meant to be called.
+      for (const example of (t.examples ?? []).slice(0, 3)) {
+        const flat = JSON.stringify(example)?.replace(/\s+/g, ' ') ?? ''
+        lines.push(`  example: ${flat.length > 140 ? `${flat.slice(0, 139)}…` : flat}`)
+      }
     }
     return lines.join('\n')
   }
@@ -911,7 +917,8 @@ export function apply(ctx: HostContext, config: CoreConfig = {}) {
   /** Tools under `node` matching every word of `query` (name, group, category, description). */
   /** The text one tool is indexed by: everything a person might call it. */
   function searchText(tool: ToolEntry): string {
-    return `${tool.name} ${tool.short} ${tool.group} ${tool.category} ${tool.summary} ${tool.description}`
+    const examples = tool.examples?.length ? ` ${JSON.stringify(tool.examples)}` : ''
+    return `${tool.name} ${tool.short} ${tool.group} ${tool.category} ${tool.summary} ${tool.description}${examples}`
   }
 
   /** Build the keyword index for one catalog. */

@@ -9,6 +9,7 @@
 // Grouping never decides visibility; a misplaced tool is only listed in the
 // wrong place, never lost.
 
+import { pickExamples } from './metadata.js'
 import type { Agent, Annotation, Catalog, CatalogNode, Category, Classifier, Group, GroupProbe, Logger, RegisteredResolver, RiskLevel, ToolEntry, ToolMeta, ToolProbe, ToolSchema, ToolUltraMeta } from './types.js'
 
 export const UNCATEGORIZED = 'uncategorized'
@@ -195,6 +196,11 @@ export function buildCatalog(schemas: readonly ToolSchema[], { classifiers = [],
   const groups = new Map<string, Group>()
   for (const schema of schemas) {
     const meta = annotationFor(schema.name, annotations)
+    // Usage examples in the shape of Anthropic's input_examples: the schema may
+    // carry them directly (or under its toolUltra block); an annotation wins,
+    // so a user edit can correct a bad example.
+    const schemaExamples = pickExamples((schema as Record<string, unknown>).input_examples)
+      ?? pickExamples(((schema as Record<string, unknown>).toolUltra as Record<string, unknown> | undefined)?.examples)
     const probe: ToolProbe = { name: schema.name, description: schema.description ?? '', annotation: meta }
     const group = firstResult(overrides, 'group', probe)
       ?? meta.group
@@ -213,6 +219,7 @@ export function buildCatalog(schemas: readonly ToolSchema[], { classifiers = [],
       tokens: estimateTokens(schema),
       highRisk: risky.has(schema.name) || meta.risk === 'high',
       annotation: meta,
+      ...(meta.examples ?? schemaExamples ? { examples: meta.examples ?? schemaExamples } : {}),
     }
     tools.set(schema.name, entry)
     let bucket = groups.get(group)

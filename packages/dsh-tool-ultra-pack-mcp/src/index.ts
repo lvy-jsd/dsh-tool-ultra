@@ -8,9 +8,11 @@
  * under the preset's category, with write/delete tools marked high risk.
  */
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { formatDiscovery, searchRegistry } from './discover.js'
 import { PRESETS, describePlan, planPresets, type PlanConfig, type PlannedPreset } from './presets.js'
 
 export * from './presets.js'
+export * from './discover.js'
 
 export const name = 'tool-ultra-pack-mcp'
 export const inject = ['tools']
@@ -63,7 +65,7 @@ export function apply(ctx: any, config: Config = {}, load: Loader = (s) => impor
           title: 'MCP presets',
           summary: 'Well-known MCP servers started through DSH\'s MCP client. Keyless presets run by default; the rest start once their key is set.',
           source: '@lvy-jsd/dsh-tool-ultra-pack-mcp',
-          tools: ['mcp_presets', ...plan.filter((p) => p.status === 'on').map((p) => new RegExp(`^mcp__${p.preset.id}__`))],
+          tools: ['mcp_presets', 'mcp_discover', ...plan.filter((p) => p.status === 'on').map((p) => new RegExp(`^mcp__${p.preset.id}__`))],
           items: () => packItems(plan, errors),
         }))
       }
@@ -97,6 +99,25 @@ export function apply(ctx: any, config: Config = {}, load: Loader = (s) => impor
     })
     void started
   }
+
+  ctx.tools.register(defineTool({
+    name: 'mcp_discover',
+    description: "Search the official MCP registry (60k+ servers) for a capability this pack does not preset. Returns ranked servers with what each needs (endpoint or package, required environment variables) and a ready-to-review config snippet for the pack's custom servers. Use this when the user asks for an integration no preset covers. It never installs anything: adding a server is the user's decision.",
+    parameters: {
+      query: { type: 'string', required: true, description: 'What you are looking for, e.g. "linear", "postgres", "filesystem".' },
+      limit: { type: 'number', description: 'How many servers to return (default 5, at most 10).' },
+    },
+    output: TEXT_OUTPUT,
+    isConcurrencySafe: () => true,
+    async execute(args: { query?: unknown; limit?: unknown }) {
+      const query = String(args.query ?? '').trim()
+      if (!query) return 'Pass a query, e.g. mcp_discover({ query: "postgres" }).'
+      const limit = Math.max(1, Math.min(Number(args.limit) || 5, 10))
+      const { servers, error } = await searchRegistry(query, limit)
+      if (error) return `Could not search the MCP registry: ${error}`
+      return formatDiscovery(query, servers ?? [])
+    },
+  }))
 
   ctx.tools.register(defineTool({
     name: 'mcp_presets',

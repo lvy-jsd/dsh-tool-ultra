@@ -15,6 +15,13 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Annotation, Logger, ToolMeta } from './types.js'
 
+/** Examples are input objects; anything else is not a usage example. Cap them so a broken declaration cannot flood the listing. */
+export function pickExamples(raw: unknown): unknown[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out = raw.filter((item) => item !== null && typeof item === 'object').slice(0, 5)
+  return out.length ? out : undefined
+}
+
 const META_KEYS = ['group', 'category', 'risk', 'summary'] as const
 
 /** Where edited metadata is stored unless a deployment points elsewhere. */
@@ -31,6 +38,8 @@ export function pickMeta(raw: unknown): ToolMeta {
     const value = (raw as Record<string, unknown>)[key]
     if (typeof value === 'string' && value.trim()) out[key] = value.trim()
   }
+  const examples = pickExamples((raw as Record<string, unknown>).examples)
+  if (examples) out.examples = examples
   return out
 }
 

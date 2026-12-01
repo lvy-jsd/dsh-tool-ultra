@@ -210,6 +210,87 @@ export const PRESETS: Preset[] = [
   },
 ]
 
+/**
+ * A user-declared MCP server. The preset list above is curated and pinned;
+ * this shape is how a deployment adds its own servers without touching the
+ * package — the same declarative style MCP gateways use for custom servers.
+ *
+ * Exactly one of `url` (streamable-http remote) or `command` (stdio) is
+ * required. `${VAR}` inside `url`, `headers` and `env` values expands
+ * from the preset's own `env` config or the process environment, so secrets
+ * stay out of the YAML. Every `needs` entry that resolves is also forwarded
+ * into the server environment.
+ */
+export interface CustomServer {
+  title?: string
+  summary?: string
+  /** Tool Ultra category the server's group lands in. */
+  category?: string
+  /** Remote endpoint (streamable-http). */
+  url?: string
+  /** Stdio command, e.g. "npx". */
+  command?: string
+  /** Stdio arguments, e.g. ["-y", "some-mcp-server@1.2.3"]. */
+  args?: string[]
+  /** Literal environment values; `${VAR}` expands. */
+  env?: Record<string, string>
+  /** Remote headers; `${VAR}` expands. */
+  headers?: Record<string, string>
+  /** Environment variables that must resolve before the server starts. */
+  needs?: Need[]
+  /** Regex over raw tool names for high-risk tools. */
+  highRisk?: string
+  /** Explicitly disable without removing the entry. */
+  enabled?: boolean
+  toolCallTimeoutMs?: number
+}
+
+/** Expand `${VAR}` from the preset's env lookup; unknown names stay literal. */
+function expand(value: string, get: (name: string) => string | undefined): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (whole, name) => get(name) ?? whole)
+}
+
+/** Turn one declarative custom server into a preset. Invalid entries return undefined. */
+export function customPreset(id: string, spec: CustomServer): Preset | undefined {
+  if (!spec || typeof spec !== 'object') return undefined
+  if (!spec.url && !spec.command) return undefined
+  return {
+    id,
+    title: spec.title ?? id,
+    summary: spec.summary ?? 'Custom MCP server declared in the pack config.',
+    category: spec.category ?? 'connectors',
+    source: spec.url ?? [spec.command, ...(spec.args ?? [])].join(' '),
+    license: 'see the server\'s own distribution',
+    defaultOn: true,
+    needs: Array.isArray(spec.needs) ? spec.needs.filter((n) => n && typeof n.env === 'string') : [],
+    highRisk: spec.highRisk,
+    build: (c) => {
+      const env: Record<string, string> = {}
+      for (const need of spec.needs ?? []) {
+        const value = c.get(need.env)
+        if (value) env[need.env] = value
+      }
+      for (const [key, value] of Object.entries(spec.env ?? {})) env[key] = expand(String(value), c.get)
+      let base: McpClientConfig
+      if (spec.url) {
+        base = { serverName: id, transport: 'streamable-http', url: expand(spec.url, c.get) }
+        const headers = Object.fromEntries(Object.entries(spec.headers ?? {}).map(([k, v]) => [k, expand(String(v), c.get)]))
+        if (Object.keys(headers).length) base.headers = headers
+      } else {
+        base = {
+          serverName: id,
+          transport: 'stdio',
+          command: spec.command!,
+          args: (spec.args ?? []).map((a) => expand(String(a), c.get)),
+        }
+        if (Object.keys(env).length) base.env = env
+      }
+      if (spec.toolCallTimeoutMs) base.toolCallTimeoutMs = spec.toolCallTimeoutMs
+      return base
+    },
+  }
+}
+
 export type PresetStatus = 'on' | 'needs-key' | 'off'
 
 export interface PlannedPreset {
@@ -223,14 +304,24 @@ export interface PlanConfig {
   /** Turn on presets marked defaultOn without listing them. Default true. */
   defaults?: boolean
   presets?: Record<string, PresetOptions>
+  /** User-declared servers, keyed by id. A custom id matching a built-in preset replaces it. */
+  custom?: Record<string, CustomServer>
 }
 
 /** Decide which presets start, which wait for a key, and which are off. Pure. */
 export function planPresets(config: PlanConfig = {}, env: Record<string, string | undefined> = process.env): PlannedPreset[] {
   const useDefaults = config.defaults !== false
-  return PRESETS.map((preset) => {
+  const customs = Object.entries(config.custom ?? {})
+    .map(([id, spec]) => customPreset(id, spec))
+    .filter((p): p is Preset => Boolean(p))
+  // A custom id replaces the built-in of the same name: the user declared it
+  // deliberately, and a duplicate serverName would connect twice.
+  const replaced = new Set(customs.map((p) => p.id))
+  const all = [...PRESETS.filter((p) => !replaced.has(p.id)), ...customs]
+  return all.map((preset) => {
     const options = config.presets?.[preset.id] ?? {}
-    const wanted = options.enabled ?? (useDefaults && preset.defaultOn)
+    const spec = config.custom?.[preset.id]
+    const wanted = spec?.enabled ?? options.enabled ?? (useDefaults && preset.defaultOn)
     const get = (name: string) => {
       const v = options.env?.[name] ?? env[name]
       return typeof v === 'string' && v.trim() ? v.trim() : undefined

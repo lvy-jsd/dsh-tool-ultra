@@ -16,11 +16,20 @@ tools_load(["mcp__github__get_me"]) # or one tool by exact name
 tools_load(["web"])                 # bare pack/cap/device name, first match
 tools_unload(["/code/github"])
 tools_find("send an email")         # ranked matches by intent (BM25), no loading
+tools_find("^mcp__github__", { regex: true })  # or a regex over names and descriptions
 tools_route("send an email")        # retrieve, re-rank with the model, then load
 ```
 
 Loaded tools are **native**: the model receives their full parameter schema
 and calls them directly. Nothing is proxied.
+
+**Usage examples.** A schema says what is valid, not how the tool is meant to be
+called (formats, parameter combinations, conventions). Following Anthropic's
+`input_examples` shape, a tool schema may carry `input_examples` (or examples
+under its `toolUltra` block), and plugins and users can declare `examples` in
+`dsh.toolCatalog` / `annotate()` / `metadata.json`; the annotation wins over
+the schema. Examples show in the `tools_ls` tool detail and join the retrieval
+index, so intent words that only appear in an example still find the tool.
 
 Bare names try registered `pack:` → `cap:` → `device:` resolvers, stopping at the first non-empty expansion before normal directory lookup; paths and explicit prefixes keep their existing behavior and plugin ownership.
 
