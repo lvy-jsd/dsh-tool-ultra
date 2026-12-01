@@ -38,6 +38,38 @@ All local presets are TypeScript servers started with `npx`, at pinned versions.
 
 Per-preset options are `enabled`, `env`, `roots` (filesystem only), `args` (extra stdio arguments, playwright only) and `toolCallTimeoutMs`.
 
+## Custom servers
+
+The preset list is curated; your own servers go under `custom`, keyed by id, without touching the package:
+
+```yaml
+custom:
+  postgres:
+    command: npx
+    args: ['-y', 'pg-mcp-server@1.2.0']
+    category: code
+    needs:
+      - { env: DATABASE_URL, hint: 'the connection string' }
+    highRisk: '^(write|drop|delete)'
+  hubspot:
+    url: https://mcp.example.com/hubspot
+    headers: { Authorization: 'Bearer ${HUBSPOT_TOKEN}' }
+    needs:
+      - { env: HUBSPOT_TOKEN, hint: 'https://developers.example.com/keys' }
+```
+
+Exactly one of `url` (streamable-http remote) or `command` (stdio) is required. `${VAR}` inside `url`, `headers` and `env` values expands from the preset's own `env` config or the process environment, so secrets stay out of the YAML; every `needs` entry that resolves is also forwarded into the server environment. A custom server waits (`needs-key`) until its `needs` resolve, exactly like a preset. A custom id matching a built-in preset replaces it; `enabled: false` turns one off without deleting it.
+
+## Discovery: the official MCP registry
+
+`mcp_discover` searches the official MCP registry (registry.modelcontextprotocol.io, 60k+ servers) when no preset covers what you need:
+
+```
+mcp_discover({ query: "postgres" })
+```
+
+It answers with what each server is, how it runs (remote endpoint or package) and what environment it needs, plus a ready-to-review `custom` snippet. The registry is unreviewed metadata — read the server's repository before adding it. Discovery never installs anything: adding a server is your decision, and running one needs the config edit above.
+
 The host must provide `@deepseek-ai/dsh-mcp-client` (shipped DSH profiles do). If it is missing, the pack logs a warning, starts nothing, and `mcp_presets` shows why.
 
 ## License

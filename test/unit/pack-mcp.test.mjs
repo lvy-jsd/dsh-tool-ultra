@@ -59,7 +59,7 @@ test('mcp presets: annotations place groups and mark write tools high risk', () 
   assert.equal(metaFor('mcp__amap__maps_geo').category, 'maps')
 })
 
-test('mcp presets: apply starts one client per running preset and registers mcp_presets', async () => {
+test('mcp presets: apply starts one client per running preset and registers the pack tools', async () => {
   const started = []
   const tools = []
   const ctx = {
@@ -72,7 +72,7 @@ test('mcp presets: apply starts one client per running preset and registers mcp_
   await new Promise((r) => setTimeout(r, 10))
   assert.deepEqual(started.map((s) => s[1]), ['memory', 'thinking'])
   assert.equal(started[0][0], fakeClient)
-  assert.equal(tools.length, 1)
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['mcp_discover', 'mcp_presets'])
 })
 
 test('mcp presets: a missing client module is reported, not thrown', async () => {
@@ -88,5 +88,5 @@ test('mcp presets: apply accepts a logger object as DSH passes it', () => {
   const tools = []
   const ctx = { tools: { register: (d) => tools.push(d) }, plugin() {}, logger: { info() {}, warn() {} } }
   apply(ctx, { defaults: false }, async () => ({ default: {} }))
-  assert.equal(tools.length, 1, 'mcp_presets registered')
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['mcp_discover', 'mcp_presets'], 'both pack tools registered')
 })
